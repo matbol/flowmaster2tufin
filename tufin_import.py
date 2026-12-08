@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Erzeugt aus einer Stations-CSV einen TSV-Import für Tufin SecureChange."""
+"""Erzeugt aus Stationsdaten einen TSV-Import für Tufin SecureChange."""
 
 import argparse
 import csv
 import io
+import json
+import re
 import sys
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -43,6 +45,58 @@ def host_ip(wert, spalte, zeile):
         raise ValueError(
             f"Zeile {zeile}, Spalte „{spalte}“ enthält keine gültige IPv4-Adresse ({wert!r})."
         ) from exc
+
+
+def ntp_zeile(fwas, server):
+    return ip_liste(fwas), ip_liste(server), "UDP 123", "accept", ""
+
+
+def frage_ips(prompt, optional=False):
+    while True:
+        antwort = input(prompt).strip()
+        if optional and not antwort:
+            return []
+        try:
+            adressen = [IPv4Address(wert) for wert in re.split(r"[\s,;]+", antwort)]
+            return sorted(set(adressen))
+        except ValueError:
+            print("Bitte gültige IPv4-Adressen eingeben, getrennt durch Komma oder Leerzeichen.")
+
+
+def frage_dienste(ping):
+    standard = f"TCP 2404;{ping}"
+    while True:
+        wert = input(f"Applikationen, getrennt durch Semikolon [{standard}]: ").strip()
+        if not wert:
+            return standard
+        dienste = [dienst.strip() for dienst in wert.split(";")]
+        if all(dienste) and not any(c in wert for c in '\t\r\n"'):
+            namen = {"ping": ping, "ntp": "UDP 123"}
+            return ";".join(namen.get(dienst.lower(), dienst) for dienst in dienste)
+        print("Bitte einen Dienstnamen je Eintrag eingeben, z. B. TCP 2404;PING.")
+
+
+def manueller_export(ziel, ping, zweck):
+    anfragen = []
+    zeilen = []
+    alle_fwg = set()
+    quellen = frage_ips("Source (Leitstellen-IPs): ")
+    while quellen:
+        ziele = frage_ips("Destination (FWG-IPs): ")
+        dienst = frage_dienste(ping)
+        zeilen.append((ip_liste(quellen), ip_liste(ziele), dienst, "accept", ""))
+        anfragen.append({
+            "leitstellen": list(map(str, quellen)),
+            "fwg": list(map(str, ziele)),
+            "dienst": dienst,
+        })
+        alle_fwg.update(ziele)
+        quellen = frage_ips("Weitere Leitstellen-IPs (Enter für Zeitserver): ", optional=True)
+    server = frage_ips("Zeitserver-IPs: ")
+    zeilen.append(ntp_zeile(alle_fwg, server))
+    anfrage = {"anfragen": anfragen, "zeitserver": list(map(str, server))}
+    original = (json.dumps(anfrage, indent=2) + "\n").encode("utf-8")
+    return schreibe_export(ziel, zweck, zeilen, "manuell.json", original)
 
 
 def importzeilen(inhalt, ping_dienst):
@@ -87,10 +141,7 @@ def importzeilen(inhalt, ping_dienst):
 
     alle_stationen = set().union(*gruppen.values())
     alle_fwas = {fwa for fwa, _ in alle_stationen}
-    zeilen.append((
-        ip_liste(alle_fwas), ip_liste(ntp_ziele), "UDP 123",
-        "accept", "",
-    ))
+    zeilen.append(ntp_zeile(alle_fwas, ntp_ziele))
     return zeilen
 
 
@@ -133,6 +184,10 @@ def exportieren(eingabe, ziel, ping, zweck=""):
         kodierung = "cp1252"
         inhalt = original.decode(kodierung)
     zeilen = importzeilen(inhalt, ping)
+    return schreibe_export(ziel, zweck, zeilen, eingabe.name, original, (inhalt, kodierung))
+
+
+def schreibe_export(ziel, zweck, zeilen, dateiname, original, ivy_daten=None):
     archiv = ziel.parent / "archiv"
     archiv.mkdir(exist_ok=True)
     zeit = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -144,13 +199,14 @@ def exportieren(eingabe, ziel, ping, zweck=""):
     with TemporaryDirectory(dir=ziel.parent) as tmp:
         staging = Path(tmp) / "lauf"
         staging.mkdir()
-        anfrage = staging / "anfrage" / eingabe.name
+        anfrage = staging / "anfrage" / dateiname
         anfrage.parent.mkdir()
         anfrage.write_bytes(original)
         tufin = staging / "tufin_import.tsv"
         with tufin.open("w", encoding="utf-8", newline="") as datei:
             csv.writer(datei, delimiter="\t", lineterminator="\r\n").writerows(zeilen)
-        schreibe_rueckmeldungen(staging / "axon_ivy", inhalt, kodierung)
+        if ivy_daten is not None:
+            schreibe_rueckmeldungen(staging / "axon_ivy", *ivy_daten)
         dateien = sorted(p for p in staging.rglob("*") if p.is_file())
         with ZipFile(staging / zipname, "w", ZIP_DEFLATED) as paket:
             for datei in dateien:
@@ -164,24 +220,31 @@ def exportieren(eingabe, ziel, ping, zweck=""):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("eingabe", type=Path, help="Stations-CSV mit Semikolon als Trennzeichen")
-    parser.add_argument("-o", "--ausgabe", type=Path, help="Zieldatei (Vorgabe: <Eingabename>_tufin.tsv)")
+    modus = parser.add_mutually_exclusive_group(required=True)
+    modus.add_argument("--interaktiv", action="store_true", help="Leitstellen, FWG, Dienste und Zeitserver manuell eingeben")
+    modus.add_argument("eingabe", nargs="?", type=Path, help="Stations-CSV mit Semikolon als Trennzeichen")
+    parser.add_argument("-o", "--ausgabe", type=Path, help="Zieldatei (CSV: <Eingabename>_tufin.tsv, interaktiv: tufin_import.tsv)")
     parser.add_argument("--ping-service", default="echo-request", help="Tufin-Dienst für Ping (Vorgabe: echo-request)")
     parser.add_argument("--anwendungszweck", action="store_true", help="Vor dem Export nach dem Anwendungszweck fragen")
     args = parser.parse_args()
-    ziel = args.ausgabe or args.eingabe.with_name(args.eingabe.stem + "_tufin.tsv")
+    ziel = args.ausgabe or Path("tufin_import.tsv")
+    if args.eingabe and not args.ausgabe:
+        ziel = args.eingabe.with_name(args.eingabe.stem + "_tufin.tsv")
     ping = args.ping_service.strip()
     if not ping or any(zeichen in ping for zeichen in ';"\t\r\n'):
         parser.error("--ping-service erwartet einen einzelnen Tufin-Dienstnamen.")
     try:
-        if ziel.resolve() == args.eingabe.resolve():
+        if args.eingabe and ziel.resolve() == args.eingabe.resolve():
             raise ValueError("Eingabe und Ausgabe müssen verschiedene Dateien sein.")
         zweck = input("Anwendungszweck (Enter für Standard): ").strip() if args.anwendungszweck else ""
-        lauf = exportieren(args.eingabe, ziel, ping, zweck)
+        if args.interaktiv:
+            lauf = manueller_export(ziel, ping, zweck)
+        else:
+            lauf = exportieren(args.eingabe, ziel, ping, zweck)
     except (EOFError, OSError, ValueError, csv.Error) as exc:
         print(f"Import abgebrochen. {exc}", file=sys.stderr)
         return 1
-    print(f"Tufin-Import in {ziel}, Rückmeldungen und Archiv in {lauf}")
+    print(f"Tufin-Import in {ziel}, Archiv in {lauf}")
     return 0
 
 
