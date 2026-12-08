@@ -76,22 +76,36 @@ def frage_dienste(ping):
         print("Bitte einen Dienstnamen je Eintrag eingeben, z. B. TCP 2404;PING.")
 
 
+def frage_asdus():
+    while True:
+        antwort = input("ASDU-Adressen dieser Zuordnung (kommagetrennt, Enter für keine): ").strip()
+        if not antwort:
+            return []
+        werte = [wert.strip() for wert in antwort.split(",")]
+        if all(wert.isascii() and wert.isdecimal() for wert in werte):
+            return [int(wert) for wert in werte]
+        print("Bitte einzelne ASDU-Nummern eingeben, z. B. 100,101,102.")
+
+
 def manueller_export(ziel, ping, zweck):
     anfragen = []
     zeilen = []
     alle_fwg = set()
-    quellen = frage_ips("Source (Leitstellen-IPs): ")
+    quellen = frage_ips("Source (Leitstellen-IPs, mehrere mit Komma): ")
     while quellen:
-        ziele = frage_ips("Destination (FWG-IPs): ")
+        ziele = frage_ips("Destination (FWG-IPs, mehrere mit Komma): ")
         dienst = frage_dienste(ping)
-        zeilen.append((ip_liste(quellen), ip_liste(ziele), dienst, "accept", ""))
+        asdus = frage_asdus()
+        kommentar = asdu_kommentar(asdus) if asdus else ""
+        zeilen.append((ip_liste(quellen), ip_liste(ziele), dienst, "accept", kommentar))
         anfragen.append({
             "leitstellen": list(map(str, quellen)),
             "fwg": list(map(str, ziele)),
             "dienst": dienst,
+            "asdus": asdus,
         })
         alle_fwg.update(ziele)
-        quellen = frage_ips("Weitere Leitstellen-IPs (Enter für Zeitserver): ", optional=True)
+        quellen = frage_ips("Weitere Leitstellen-IPs (mehrere mit Komma, Enter für Zeitserver): ", optional=True)
     server = frage_ips("Zeitserver-IPs: ")
     zeilen.append(ntp_zeile(alle_fwg, server))
     anfrage = {"anfragen": anfragen, "zeitserver": list(map(str, server))}
@@ -236,7 +250,9 @@ def main():
     try:
         if args.eingabe and ziel.resolve() == args.eingabe.resolve():
             raise ValueError("Eingabe und Ausgabe müssen verschiedene Dateien sein.")
-        zweck = input("Anwendungszweck (Enter für Standard): ").strip() if args.anwendungszweck else ""
+        zweck = ""
+        if args.interaktiv or args.anwendungszweck:
+            zweck = input("Anwendungszweck (Enter für Standard): ").strip()
         if args.interaktiv:
             lauf = manueller_export(ziel, ping, zweck)
         else:

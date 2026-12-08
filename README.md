@@ -15,7 +15,7 @@ Der CSV-Import legt neben der TSV einen eigenen Ordner unter `archiv/` an. Er en
 
 Nur die Leitstellen-FWA-Regeln enthalten ASDU-Kommentare.
 
-Mit `--anwendungszweck` fragt das Skript nach dem Archivnamen-Zusatz. Bei Eingabe von `smartM2M` heißen Laufordner und ZIP beispielsweise `20261130T102554_smartM2M` und `20261130T102554_smartM2M.zip`. Ohne Option oder bei leerer Eingabe gilt der bisherige Standard. Der Zeitstempel verwendet UTC.
+Beim CSV-Import mit `--anwendungszweck` fragt das Skript nach dem Archivnamen-Zusatz. Bei Eingabe von `smartM2M` heißen Laufordner und ZIP beispielsweise `20261130T102554_smartM2M` und `20261130T102554_smartM2M.zip`. Ohne Option oder bei leerer Eingabe gilt der bisherige Standard. Der Zeitstempel verwendet UTC.
 
 ## Manuelle Eingabe ohne Stations-CSV
 
@@ -23,8 +23,10 @@ Mit `--anwendungszweck` fragt das Skript nach dem Archivnamen-Zusatz. Bei Eingab
 python tufin_import.py --interaktiv -o tufin_import.tsv
 ```
 
-1. Leitstellen-IPs und die zugehörigen FWG-IPs eingeben. Mehrere IPs pro Feld durch Leerzeichen, Komma oder Semikolon trennen. Alle Leitstellen dieser Zeile sprechen mit allen FWG dieser Zeile.
-2. Bei den Applikationen übernimmt Enter `TCP 2404` und Ping. Eigene Dienste mit Semikolon trennen, z. B. `TCP 443;PING`. `PING` verwendet den mit `--ping-service` festgelegten Dienst (Standard `echo-request`).
-3. Für eine weitere Zuordnung die nächsten Leitstellen-IPs eingeben. Mit Enter zur Eingabe der Zeitserver wechseln.
+1. Optional einen Anwendungszweck für Laufordner und ZIP eingeben, z. B. `smartM2M`. Enter übernimmt den Standardnamen.
+2. Leitstellen-IPs und die zugehörigen FWG-IPs eingeben. Mehrere IPs pro Feld durch Leerzeichen, Komma oder Semikolon trennen. Alle Leitstellen dieser Zeile sprechen mit allen FWG dieser Zeile.
+3. Bei den Applikationen übernimmt Enter `TCP 2404` und Ping. Eigene Dienste mit Semikolon trennen, z. B. `TCP 443;PING`. `PING` verwendet den mit `--ping-service` festgelegten Dienst (Standard `echo-request`).
+4. Optional die ASDUs der Zuordnung mit Komma trennen. Aus `102,100,101,107` wird der Kommentar `TCG: 100:102, 107`. Enter lässt den Kommentar leer.
+5. Für eine weitere Zuordnung die nächsten Leitstellen-IPs eingeben. Mit Enter zur Eingabe der Zeitserver wechseln.
 
 Die letzte Regel enthält alle erfassten FWG als Source und die Zeitserver als Destination für `UDP 123`. Der manuelle Lauf archiviert die Eingaben als `anfrage/manuell.json` und den Tufin-Import. Axon-Ivy-Rückmeldungen gehören zum CSV-Modus.
