@@ -30,3 +30,13 @@ python tufin_import.py --interaktiv -o tufin_import.tsv
 5. Für eine weitere Zuordnung die nächsten Leitstellen-IPs eingeben. Mit Enter zur Eingabe der Zeitserver wechseln.
 
 Die letzte Regel enthält alle erfassten FWG als Source und die Zeitserver als Destination für `UDP 123`. Der manuelle Lauf archiviert die Eingaben als `anfrage/manuell.json` und den Tufin-Import. Axon-Ivy-Rückmeldungen gehören zum CSV-Modus.
+
+## Tests
+
+GitHub Actions prüft Pull Requests und Pushes auf `main` unter Linux und Windows mit Python 3.12. Die Tests erzeugen CSV- und interaktive Exporte in temporären Ordnern und prüfen die Tufin-Regeln, Rückmeldungen und Archive.
+
+Die gesamte Testsuite lässt sich im Repository lokal ausführen:
+
+```bash
+python -m unittest discover -s tests -v
+```
