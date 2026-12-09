@@ -16,10 +16,13 @@ from ipaddress import IPv4Address
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from standardchanges import lade_freigaben, teile_verbindungen
+
 
 FWA = "IP-Adresse der FWA in der Station"
 KONZENTRATOREN = ("IPAdresseKonzentrator1", "IPAdresseKonzentrator2")
 NTP = ("IP-Adresse NTP-Server 1", "IP-Adresse NTP-Server 2")
+STANDARDCHANGES = Path(__file__).with_name("standardchanges.csv")
 
 
 def asdu_kommentar(adressen):
@@ -47,8 +50,29 @@ def host_ip(wert, spalte, zeile):
         ) from exc
 
 
-def ntp_zeile(fwas, server):
-    return ip_liste(fwas), ip_liste(server), "UDP 123", "accept", ""
+def stationskennung(werte):
+    nummer = werte.get("Abstrakte Stationsnummer", "").strip()
+    return ("Station", nummer) if nummer else ("FWA", werte[FWA].strip())
+
+
+class FcrExport:
+    def __init__(self, freigaben):
+        self.freigaben = lade_freigaben(STANDARDCHANGES) if freigaben is None else freigaben
+        self.zeilen = {"standard": [], "nonstandard": []}
+        self.abhaengigkeiten = defaultdict(set)
+
+    def verteile(self, quellen, ziele, dienste, *, stationen=None, asdus=(), ntp=False):
+        for art, src, dst, teil in teile_verbindungen(quellen, ziele, dienste, self.freigaben):
+            nummern = asdus
+            if stationen is not None:
+                # Beim NTP-Verkehr ist das FWG die Quelle, sonst das Ziel.
+                nummern = set()
+                for fwa in (src if ntp else dst):
+                    for kennung, asdu in stationen[fwa]:
+                        self.abhaengigkeiten[kennung].add(art)
+                        nummern.add(asdu)
+            kommentar = asdu_kommentar(nummern) if nummern and not ntp else ""
+            self.zeilen[art].append((ip_liste(src), ip_liste(dst), ";".join(teil), "accept", kommentar))
 
 
 def frage_ips(prompt, optional=False):
@@ -87,17 +111,16 @@ def frage_asdus():
         print("Bitte einzelne ASDU-Nummern eingeben, z. B. 100,101,102.")
 
 
-def manueller_export(ziel, ping, zweck):
+def manueller_export(ziel, ping, zweck, freigaben=None):
     anfragen = []
-    zeilen = []
+    export = FcrExport(freigaben)
     alle_fwg = set()
     quellen = frage_ips("Source (Leitstellen-IPs, mehrere mit Komma): ")
     while quellen:
         ziele = frage_ips("Destination (FWG-IPs, mehrere mit Komma): ")
         dienst = frage_dienste(ping)
         asdus = frage_asdus()
-        kommentar = asdu_kommentar(asdus) if asdus else ""
-        zeilen.append((ip_liste(quellen), ip_liste(ziele), dienst, "accept", kommentar))
+        export.verteile(quellen, ziele, dienst.split(";"), asdus=asdus)
         anfragen.append({
             "leitstellen": list(map(str, quellen)),
             "fwg": list(map(str, ziele)),
@@ -107,13 +130,13 @@ def manueller_export(ziel, ping, zweck):
         alle_fwg.update(ziele)
         quellen = frage_ips("Weitere Leitstellen-IPs (mehrere mit Komma, Enter für Zeitserver): ", optional=True)
     server = frage_ips("Zeitserver-IPs: ")
-    zeilen.append(ntp_zeile(alle_fwg, server))
+    export.verteile(alle_fwg, server, ["UDP 123"], ntp=True)
     anfrage = {"anfragen": anfragen, "zeitserver": list(map(str, server))}
     original = (json.dumps(anfrage, indent=2) + "\n").encode("utf-8")
-    return schreibe_export(ziel, zweck, zeilen, "manuell.json", original)
+    return schreibe_export(ziel, zweck, export, "manuell.json", original)
 
 
-def importzeilen(inhalt, ping_dienst):
+def importzeilen(inhalt, ping_dienst, freigaben):
     reader = csv.DictReader(
         io.StringIO(inhalt, newline=""), delimiter=";", restval="", strict=True
     )
@@ -122,7 +145,11 @@ def importzeilen(inhalt, ping_dienst):
         if reader.fieldnames.count(name) != 1:
             raise ValueError(f"Die CSV-Kopfzeile muss die Spalte „{name}“ genau einmal enthalten.")
 
-    gruppen = defaultdict(set)
+    if reader.fieldnames.count("Abstrakte Stationsnummer") > 1:
+        raise ValueError("Die Spalte „Abstrakte Stationsnummer“ kommt mehrfach vor.")
+
+    gruppen = defaultdict(lambda: defaultdict(set))
+    alle_stationen = defaultdict(set)
     ntp_ziele = set()
     for datensatz in reader:
         zeile = reader.line_num
@@ -140,26 +167,21 @@ def importzeilen(inhalt, ping_dienst):
         server = [host_ip(werte[k], k, zeile) for k in NTP if werte[k]]
         if not server:
             raise ValueError(f"Zeile {zeile} enthält keinen NTP-Server.")
-        gruppen[paar].add((fwa, int(werte["ASDU"])))
+        station = (stationskennung(werte), int(werte["ASDU"]))
+        gruppen[paar][fwa].add(station)
+        alle_stationen[fwa].add(station)
         ntp_ziele.update(server)
 
     if not gruppen:
         raise ValueError("Die CSV enthält keine Stationsdaten.")
-    zeilen = []
+    export = FcrExport(freigaben)
     for paar, stationen in sorted(gruppen.items()):
-        fwas, asdus = zip(*stationen)
-        zeilen.append((
-            ip_liste(paar), ip_liste(fwas), f"TCP 2404;{ping_dienst}",
-            "accept", asdu_kommentar(asdus),
-        ))
-
-    alle_stationen = set().union(*gruppen.values())
-    alle_fwas = {fwa for fwa, _ in alle_stationen}
-    zeilen.append(ntp_zeile(alle_fwas, ntp_ziele))
-    return zeilen
+        export.verteile(paar, stationen, ["TCP 2404", ping_dienst], stationen=stationen)
+    export.verteile(alle_stationen, ntp_ziele, ["UDP 123"], stationen=alle_stationen, ntp=True)
+    return export
 
 
-def schreibe_rueckmeldungen(ordner, inhalt, kodierung):
+def schreibe_rueckmeldungen(ordner, inhalt, kodierung, export):
     reader = csv.reader(io.StringIO(inhalt, newline=""), delimiter=";", strict=True)
     kopf = next(reader)
     namen = [name.strip() for name in kopf]
@@ -169,27 +191,35 @@ def schreibe_rueckmeldungen(ordner, inhalt, kodierung):
             raise ValueError(f"Die Spalte „{name}“ kommt mehrfach vor.")
     datenfelder = [i for i, name in enumerate(namen) if name not in status]
     vorhandene = {name: namen.index(name) for name in status if name in namen}
-    ordner.mkdir()
-    with (ordner / "01_beantragt.csv").open("w", encoding=kodierung, newline="") as eins, (
-        ordner / "02_erledigt.csv"
-    ).open("w", encoding=kodierung, newline="") as zwei:
-        beantragt = csv.writer(eins, delimiter=";")
-        erledigt = csv.writer(zwei, delimiter=";")
-        header = [kopf[i] for i in datenfelder] + list(status)
-        beantragt.writerow(header)
-        erledigt.writerow(header)
-        for row in reader:
-            if not any(wert.strip() for wert in row):
-                continue
-            row.extend([""] * (len(kopf) - len(row)))
-            daten = [row[i] for i in datenfelder]
-            # Eine bereits gemeldete Genehmigung beim erneuten Export beibehalten.
-            bisher = row[vorhandene[status[1]]] if status[1] in vorhandene else ""
-            beantragt.writerow(daten + ["1", bisher])
-            erledigt.writerow(daten + ["1", "1"])
+    header = [kopf[i] for i in datenfelder] + list(status)
+    gruppen = defaultdict(list)
+    for row in reader:
+        if not any(wert.strip() for wert in row):
+            continue
+        row.extend([""] * (len(kopf) - len(row)))
+        arten = export.abhaengigkeiten[stationskennung(dict(zip(namen, row)))]
+        gruppe = "beide" if len(arten) == 2 else next(iter(arten))
+        bisher = row[vorhandene[status[1]]] if status[1] in vorhandene else ""
+        gruppen[gruppe].append(([row[i] for i in datenfelder], bisher))
+
+    for gruppe, stationen in gruppen.items():
+        ziel = ordner / gruppe if export.zeilen["nonstandard"] else ordner
+        ziel.mkdir(parents=True)
+        with (ziel / "01_beantragt.csv").open("w", encoding=kodierung, newline="") as eins, (
+            ziel / "02_erledigt.csv"
+        ).open("w", encoding=kodierung, newline="") as zwei:
+            beantragt = csv.writer(eins, delimiter=";")
+            erledigt = csv.writer(zwei, delimiter=";")
+            beantragt.writerow(header)
+            erledigt.writerow(header)
+            for daten, bisher in stationen:
+                # Bereits erledigte Zeilen im Mischfall weder vorzeitig senden noch zurücksetzen.
+                if gruppe != "beide" or bisher.strip() != "1":
+                    beantragt.writerow(daten + ["1", bisher])
+                erledigt.writerow(daten + ["1", "1"])
 
 
-def exportieren(eingabe, ziel, ping, zweck=""):
+def exportieren(eingabe, ziel, ping, zweck="", freigaben=None):
     original = eingabe.read_bytes()
     kodierung = "utf-8-sig" if original.startswith(b"\xef\xbb\xbf") else "utf-8"
     try:
@@ -197,11 +227,11 @@ def exportieren(eingabe, ziel, ping, zweck=""):
     except UnicodeDecodeError:
         kodierung = "cp1252"
         inhalt = original.decode(kodierung)
-    zeilen = importzeilen(inhalt, ping)
-    return schreibe_export(ziel, zweck, zeilen, eingabe.name, original, (inhalt, kodierung))
+    export = importzeilen(inhalt, ping, freigaben)
+    return schreibe_export(ziel, zweck, export, eingabe.name, original, (inhalt, kodierung))
 
 
-def schreibe_export(ziel, zweck, zeilen, dateiname, original, ivy_daten=None):
+def schreibe_export(ziel, zweck, export, dateiname, original, ivy_daten=None):
     archiv = ziel.parent / "archiv"
     archiv.mkdir(exist_ok=True)
     zeit = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -217,10 +247,13 @@ def schreibe_export(ziel, zweck, zeilen, dateiname, original, ivy_daten=None):
         anfrage.parent.mkdir()
         anfrage.write_bytes(original)
         tufin = staging / "tufin_import.tsv"
-        with tufin.open("w", encoding="utf-8", newline="") as datei:
-            csv.writer(datei, delimiter="\t", lineterminator="\r\n").writerows(zeilen)
+        ausnahme = staging / "tufin_nonstandard.tsv"
+        for art, pfad in (("standard", tufin), ("nonstandard", ausnahme)):
+            if art == "standard" or export.zeilen[art]:
+                with pfad.open("w", encoding="utf-8", newline="") as datei:
+                    csv.writer(datei, delimiter="\t", lineterminator="\r\n").writerows(export.zeilen[art])
         if ivy_daten is not None:
-            schreibe_rueckmeldungen(staging / "axon_ivy", *ivy_daten)
+            schreibe_rueckmeldungen(staging / "axon_ivy", *ivy_daten, export)
         dateien = sorted(p for p in staging.rglob("*") if p.is_file())
         with ZipFile(staging / zipname, "w", ZIP_DEFLATED) as paket:
             for datei in dateien:
@@ -229,6 +262,11 @@ def schreibe_export(ziel, zweck, zeilen, dateiname, original, ivy_daten=None):
         copyfile(tufin, ausgabe)
         staging.rename(lauf)
         ausgabe.replace(ziel)
+    if export.zeilen["nonstandard"]:
+        print(f"Warnung: Verbindungen außerhalb der Freigaben separat beantragen: "
+              f"{lauf / 'tufin_nonstandard.tsv'} (ISMS/SGOC).", file=sys.stderr)
+    if not export.zeilen["standard"]:
+        print("Kein Standard-FCR erforderlich. Die Standard-TSV ist leer.", file=sys.stderr)
     return lauf
 
 
@@ -240,6 +278,8 @@ def main():
     parser.add_argument("-o", "--ausgabe", type=Path, help="Zieldatei (CSV: <Eingabename>_tufin.tsv, interaktiv: tufin_import.tsv)")
     parser.add_argument("--ping-service", default="echo-request", help="Tufin-Dienst für Ping (Vorgabe: echo-request)")
     parser.add_argument("--anwendungszweck", action="store_true", help="Vor dem Export nach dem Anwendungszweck fragen")
+    parser.add_argument("--standardchanges", type=Path, default=STANDARDCHANGES,
+                        help="CSV mit gerichteten Freigaben (Standard: standardchanges.csv neben dem Skript)")
     args = parser.parse_args()
     ziel = args.ausgabe or Path("tufin_import.tsv")
     if args.eingabe and not args.ausgabe:
@@ -250,13 +290,16 @@ def main():
     try:
         if args.eingabe and ziel.resolve() == args.eingabe.resolve():
             raise ValueError("Eingabe und Ausgabe müssen verschiedene Dateien sein.")
+        if ziel.resolve() == args.standardchanges.resolve():
+            raise ValueError("Ausgabe und Freigabedatei müssen verschiedene Dateien sein.")
+        freigaben = lade_freigaben(args.standardchanges)
         zweck = ""
         if args.interaktiv or args.anwendungszweck:
             zweck = input("Anwendungszweck (Enter für Standard): ").strip()
         if args.interaktiv:
-            lauf = manueller_export(ziel, ping, zweck)
+            lauf = manueller_export(ziel, ping, zweck, freigaben)
         else:
-            lauf = exportieren(args.eingabe, ziel, ping, zweck)
+            lauf = exportieren(args.eingabe, ziel, ping, zweck, freigaben)
     except (EOFError, OSError, ValueError, csv.Error) as exc:
         print(f"Import abgebrochen. {exc}", file=sys.stderr)
         return 1
