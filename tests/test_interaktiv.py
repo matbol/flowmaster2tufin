@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 
+FREIGABEN = Path(__file__).with_name("freigaben_test.csv")
 SKRIPT = Path(__file__).resolve().parents[1] / "tufin_import.py"
 
 
@@ -23,7 +24,7 @@ class InteraktiverExportTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             ziel = Path(tmp) / "tufin_import.tsv"
             subprocess.run(
-                [sys.executable, str(SKRIPT), "--interaktiv", "--ping-service", "Echo"],
+                [sys.executable, str(SKRIPT), "--standardchanges", str(FREIGABEN), "--interaktiv", "--ping-service", "Echo"],
                 cwd=tmp, input="\n".join(antworten) + "\n", text=True,
                 capture_output=True, check=True,
             )
@@ -47,7 +48,7 @@ class InteraktiverExportTest(unittest.TestCase):
     def test_leerer_zweck_verwendet_standardarchiv(self):
         with TemporaryDirectory() as tmp:
             subprocess.run(
-                [sys.executable, str(SKRIPT), "--interaktiv", "--anwendungszweck"], cwd=tmp,
+                [sys.executable, str(SKRIPT), "--standardchanges", str(FREIGABEN), "--interaktiv", "--anwendungszweck"], cwd=tmp,
                 input="\n192.0.2.1\n198.51.100.1\n\n\n\n203.0.113.1\n",
                 text=True, capture_output=True, check=True,
             )
@@ -57,7 +58,7 @@ class InteraktiverExportTest(unittest.TestCase):
     def test_unvollstaendige_eingabe_schreibt_keinen_export(self):
         with TemporaryDirectory() as tmp:
             ergebnis = subprocess.run(
-                [sys.executable, str(SKRIPT), "--interaktiv"], cwd=tmp,
+                [sys.executable, str(SKRIPT), "--standardchanges", str(FREIGABEN), "--interaktiv"], cwd=tmp,
                 input="\n192.0.2.1\n", text=True, capture_output=True,
             )
             self.assertNotEqual(ergebnis.returncode, 0)

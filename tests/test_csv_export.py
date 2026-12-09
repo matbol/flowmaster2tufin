@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 
+FREIGABEN = Path(__file__).with_name("freigaben_test.csv")
 SKRIPT = Path(__file__).resolve().parents[1] / "tufin_import.py"
 KOPF = [
     "Abstrakte Stationsnummer", "Stationstyp", "ASDU", "IP-Adresse der FWA in der Station",
@@ -43,7 +44,7 @@ class CsvExportTest(unittest.TestCase):
 
     def exportiere(self, *optionen, antwort=""):
         return subprocess.run(
-            [sys.executable, str(SKRIPT), str(self.eingabe), *optionen],
+            [sys.executable, str(SKRIPT), "--standardchanges", str(FREIGABEN), str(self.eingabe), *optionen],
             cwd=self.ordner, input=antwort, text=True, capture_output=True, timeout=15,
         )
 
